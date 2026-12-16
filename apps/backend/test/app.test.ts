@@ -1725,6 +1725,8 @@ describe("Mulberry backend", () => {
       },
     })
     expect(drawn.statusCode).toBe(200)
+    // Let the canvas update push from the drawing go out, so its queries aren't counted below.
+    await new Promise((resolve) => setTimeout(resolve, 50))
 
     const snapshot = await countRoundTrips(() =>
       app.inject({ method: "GET", url: "/canvas/snapshot", headers: bearer(recipient.accessToken) }))
@@ -1735,8 +1737,6 @@ describe("Mulberry backend", () => {
     expect(tail.result.statusCode).toBe(200)
     expect(tail.roundTrips).toBe(2)
 
-    // The canvas update push from the drawing above goes out first.
-    await new Promise((resolve) => setTimeout(resolve, 50))
     const reaction = await countRoundTrips(async () => {
       const sent = await app.inject({ method: "POST", url: "/reactions/send", headers: bearer(inviter.accessToken), payload: { reactionType: "HUG" } })
       await new Promise((resolve) => setTimeout(resolve, 50))
