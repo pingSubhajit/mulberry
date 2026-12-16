@@ -298,6 +298,57 @@ export class PushDispatchService {
     void this.sendAnniversaryChanged(pairSessionId, actorUserId, anniversaryDate)
   }
 
+  /**
+   * Wishes one person a happy anniversary on their phones (not their Macs, which can't share yet),
+   * pointing them to the anniversary frame.
+   */
+  async sendAnniversaryReminder(input: {
+    userId: string
+    pairSessionId: string
+    years: number
+    partnerDisplayName: string | null
+  }): Promise<"sent" | "no-phones" | "failed"> {
+    const { tokens, macTokens } = await this.activeUserTokens(input.userId)
+    const macs = new Set(macTokens)
+    const phones = tokens.filter((token) => !macs.has(token))
+    if (phones.length === 0) {
+      console.info("[push] no phone tokens for anniversary reminder", { pairSessionId: input.pairSessionId, userId: input.userId })
+      return "no-phones"
+    }
+    let result: PushSendResult
+    try {
+      result = await this.sender.send({
+        tokens: phones,
+        data: {
+          type: "ANNIVERSARY_REMINDER",
+          pairSessionId: input.pairSessionId,
+          years: String(input.years),
+          partnerDisplayName: input.partnerDisplayName?.trim() || "Your partner",
+        },
+        android: {
+          priority: "high",
+          collapseKey: `anniversary-reminder-${input.pairSessionId}-${input.userId}`,
+          ttlMs: DEFAULT_ANNIVERSARY_TTL_MS,
+        },
+      })
+    } catch (error) {
+      console.error("[push] anniversary reminder send failed", {
+        pairSessionId: input.pairSessionId,
+        userId: input.userId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return "failed"
+    }
+    if (result.invalidTokens.length > 0) await this.revokeTokens(result.invalidTokens)
+    await this.recordPushSent("ANNIVERSARY_REMINDER", input.pairSessionId, { userId: input.userId })
+    console.info("[push] anniversary reminder sent", {
+      pairSessionId: input.pairSessionId,
+      userId: input.userId,
+      invalidTokenCount: result.invalidTokens.length,
+    })
+    return "sent"
+  }
+
   initializePairDrawReminders(pairSessionId: string): void {
     void this.initializePairDrawRemindersInternal(pairSessionId)
   }

@@ -138,7 +138,7 @@ other two.
 most 64 characters, no personal details.
 
 **`push_type`:** `CANVAS_NUDGE`, `DRAW_REMINDER`, `REACTION`, `PAIRING_CONFIRMED`,
-`PAIRING_DISCONNECTED`, `PARTNER_VISIBILITY_CHANGED`, `ANNIVERSARY_CHANGED`, `OTHER`.
+`PAIRING_DISCONNECTED`, `PARTNER_VISIBILITY_CHANGED`, `ANNIVERSARY_CHANGED`, `ANNIVERSARY_REMINDER`, `OTHER`.
 
 The server rejects any other event name or value, so a new step or push type is added here and in
 `apps/backend/src/infra/analytics/events.ts` first.

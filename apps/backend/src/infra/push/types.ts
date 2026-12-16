@@ -68,6 +68,15 @@ export interface AnniversaryChangedPushPayload {
   anniversaryDate: string
 }
 
+/** The morning of a couple's anniversary: a nudge to share their lock screen in the anniversary frame. */
+export interface AnniversaryReminderPushPayload {
+  type: "ANNIVERSARY_REMINDER"
+  pairSessionId: string
+  /** How many years the anniversary marks, as a string like every data value. */
+  years: string
+  partnerDisplayName: string
+}
+
 /** The pair ended: devices that still show it, such as the Time together widget, forget it. */
 export interface PairEndedPushPayload {
   type: "PAIR_ENDED"
@@ -83,6 +92,7 @@ export type MulberryPushPayload =
   | ReactionPushPayload
   | PartnerVisibilityChangedPushPayload
   | AnniversaryChangedPushPayload
+  | AnniversaryReminderPushPayload
   | PairEndedPushPayload
 
 export interface PushRecipients {

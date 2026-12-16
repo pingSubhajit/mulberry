@@ -30,6 +30,7 @@ export const PushTypes = [
   "PAIRING_DISCONNECTED",
   "PARTNER_VISIBILITY_CHANGED",
   "ANNIVERSARY_CHANGED",
+  "ANNIVERSARY_REMINDER",
   "OTHER",
 ] as const
 export type PushType = (typeof PushTypes)[number]

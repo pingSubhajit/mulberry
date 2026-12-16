@@ -13,6 +13,7 @@ Scope of the first version: iOS (iPhone and iPad) and Android. The Mac comes lat
 - By default the screen shows the user's real lock-screen image, exactly as Mulberry composes it. The Wallpaper tool can switch to the fallback wallpaper instead.
 - The caption defaults to "Look what <partner name> drew on my lock screen". With no partner name, use "my love". The user can edit it, up to 60 characters.
 - Seasonal frames have date windows. During a window, the seasonal frame comes first and is preselected; otherwise Polaroid is preselected.
+- The anniversary frame shows around each couple's own anniversary. The server gives it that couple's window, so the apps treat it like any seasonal frame (see [Occasion frames](#occasion-frames)).
 - The only entry point in the first version is a share button on the canvas.
 
 ## Frame assets
@@ -121,8 +122,26 @@ Frames follow [server-driven-content.md](server-driven-content.md): stable ident
 
 - **Identity:** `(frameKey, frameVersion)`. The key is lowercase and hyphenated, e.g. `valentines`; the version is a positive integer.
 - **Locked once published:** the image and the layout of a published version never change. To change art or layout, copy to a new version, edit the draft and publish it.
-- **Always editable:** `title`, `sortOrder`, `availableFrom`, `availableUntil` and visibility.
+- **Always editable:** `title`, `sortOrder`, `availableFrom`, `availableUntil`, `occasion` and visibility.
 - **Date windows:** `availableFrom` and `availableUntil` are optional local calendar dates (`YYYY-MM-DD`), both inclusive. A frame with no window is always available. The admin resets seasonal windows each year.
+
+### Occasion frames
+
+A frame with an `occasion` shows on a date from each couple's own life instead of between fixed dates. The only occasion is `anniversary`. An occasion frame has no `availableFrom` or `availableUntil` of its own; setting both is refused.
+
+- **Who gets it:** `GET /share-frames` includes an anniversary frame only for someone who is paired and has an anniversary on their profile. Everyone else doesn't see it at all.
+- **Its window:** the server sends that couple's current or next window as `availableFrom`/`availableUntil`: from the day before the anniversary to two days after, as calendar dates in the person's own time zone (`users.time_zone`, or UTC if unknown). After the window ends, the next year's is sent.
+- **First year:** it starts from the first anniversary, not the day the date was set.
+- **29 February:** in other years the anniversary falls on 28 February.
+- **Apps:** nothing new. The item looks like any seasonal frame, so apps released before occasions existed show it, put it first and preselect it on the right days.
+
+### Anniversary reminder
+
+While an anniversary frame is published, each partner gets a push on the anniversary, once, between 10:00 and 21:59 in their own time zone: "Happy anniversary" / "3 years with Aarav today. Share your lock screen in the anniversary frame." ("1 year", and "together" when the partner's name is unknown). It goes to phones and iPads, not Macs.
+
+- **iOS:** an APNs banner, built by the server like the other alerts.
+- **Android:** the push carries a `notification` block (the "Draw reminders" channel, the Mulberry icon), so the system shows it without app support. It shows while the app is in the background; the data type, `ANNIVERSARY_REMINDER`, is unknown to the app, which ignores it.
+- **Once only:** `anniversary_reminders` records each account and anniversary date before sending, so several servers or passes can't send it twice. A send that fails is retried on the next 15-minute pass; someone with no phone isn't.
 
 ### Admin (requires `x-admin-password`)
 
@@ -130,8 +149,8 @@ Frames follow [server-driven-content.md](server-driven-content.md): stable ident
 | --- | --- | --- |
 | `GET /admin/share-frames` | None | `items`: every version, drafts included, with metadata, visibility, `contentLocked`, URLs and layout |
 | `GET /admin/share-frames/:key/:version` | None | One version |
-| `POST /admin/share-frames` | Multipart: `frameKey`, `frameVersion` (default 1), `title`, optional `sortOrder`, `availableFrom`, `availableUntil`, `published`; `layout` (JSON string); one `image` file | New version, a draft by default. Duplicate or previously used versions return 409 |
-| `PATCH /admin/share-frames/:key/:version` | JSON: any of `title`, `sortOrder`, `availableFrom`, `availableUntil` (string or null), `published` | Updated metadata; publishing locks the content |
+| `POST /admin/share-frames` | Multipart: `frameKey`, `frameVersion` (default 1), `title`, optional `sortOrder`, `availableFrom`, `availableUntil`, `occasion`, `published`; `layout` (JSON string); one `image` file | New version, a draft by default. Duplicate or previously used versions return 409 |
+| `PATCH /admin/share-frames/:key/:version` | JSON: any of `title`, `sortOrder`, `availableFrom`, `availableUntil` (string or null), `occasion` (`"anniversary"` or null), `published` | Updated metadata; publishing locks the content |
 | `PUT /admin/share-frames/:key/:version/content` | Multipart: optional `image`, optional `layout` | Replaces a draft's image and/or layout; 409 if locked |
 | `POST /admin/share-frames/:key/:version/copy` | JSON `newVersion` | Copies to an unpublished, unlocked draft |
 | `DELETE /admin/share-frames/:key/:version` | JSON `confirm: true` after approval | Removes the row; keeps the assets and history; 409 `CONFIRMATION_REQUIRED` without confirmation |
@@ -151,7 +170,7 @@ Admin items have the public item's fields (below) plus `originalUrl`, `published
 
 ### Public (bearer token)
 
-`GET /share-frames` returns every published frame, in or out of its window. The client filters by its own local date.
+`GET /share-frames` returns every published frame, in or out of its window. The client filters by its own local date. Occasion frames carry the caller's own window, or are left out (see [Occasion frames](#occasion-frames)).
 
 ```json
 {

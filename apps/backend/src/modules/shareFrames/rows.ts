@@ -1,5 +1,6 @@
 import type { Database } from "../../infra/db/database.js"
 import type { ShareFrameLayout } from "./layout.js"
+import { isShareFrameOccasion, type ShareFrameOccasion } from "./occasions.js"
 
 /** A `share_frames` row, with its dates as `YYYY-MM-DD` strings (see `normalizeShareFrameRow`). */
 export interface ShareFrameRow {
@@ -9,6 +10,8 @@ export interface ShareFrameRow {
   sort_order: number
   available_from: string | null
   available_until: string | null
+  /** Set for a frame shown on a couple's own date instead of between fixed dates. */
+  occasion: ShareFrameOccasion | null
   original_path: string
   full_path: string
   thumbnail_path: string
@@ -21,9 +24,11 @@ export interface ShareFrameRow {
   updated_at: string
 }
 
-type RawShareFrameRow = Omit<ShareFrameRow, "available_from" | "available_until"> & {
+type RawShareFrameRow = Omit<ShareFrameRow, "available_from" | "available_until" | "occasion"> & {
   available_from: string | Date | null
   available_until: string | Date | null
+  /** Missing from history snapshots taken before occasions existed. */
+  occasion?: string | null
 }
 
 /**
@@ -50,6 +55,7 @@ export function normalizeShareFrameRow(row: RawShareFrameRow): ShareFrameRow {
     content_locked: Boolean(row.content_locked),
     available_from: calendarDate(row.available_from),
     available_until: calendarDate(row.available_until),
+    occasion: row.occasion && isShareFrameOccasion(row.occasion) ? row.occasion : null,
   }
 }
 

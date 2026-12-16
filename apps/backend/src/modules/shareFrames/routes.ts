@@ -65,7 +65,8 @@ export function registerShareFrameRoutes(
   app: FastifyInstance,
   service: ShareFrameCatalogService,
   storage: ShareFrameStorage | null = null,
-  authenticate: (accessToken: string) => Promise<unknown> = async () => undefined,
+  /** Resolves a bearer token to its account; anniversary frames need to know whose dates to use. */
+  authenticate: (accessToken: string) => Promise<{ user: { id: string } } | undefined> = async () => undefined,
 ): void {
   if (storage instanceof LocalShareFrameStorage) {
     // Development only: give relative local asset URLs the host the client called.
@@ -83,8 +84,8 @@ export function registerShareFrameRoutes(
   }
 
   app.get("/share-frames", async (request) => {
-    await authenticate(requireBearerToken(request))
-    return service.listPublished()
+    const context = await authenticate(requireBearerToken(request))
+    return service.listPublished(context ? { userId: context.user.id } : undefined)
   })
 
   app.get("/admin/share-frames", async (request) => service.listForAdmin(readAdminPassword(request)))
@@ -107,7 +108,7 @@ export function registerShareFrameRoutes(
   app.post("/admin/share-frames", async (request) => {
     const upload = await readFrameUpload(request)
     const { fields } = upload
-    validateMultipartFields(fields, ["frameKey", "frameVersion", "title", "sortOrder", "availableFrom", "availableUntil", "published"])
+    validateMultipartFields(fields, ["frameKey", "frameVersion", "title", "sortOrder", "availableFrom", "availableUntil", "occasion", "published"])
     return service.create({
       adminPassword: readAdminPassword(request),
       frameKey: (fields.frameKey ?? "").trim(),
@@ -116,6 +117,7 @@ export function registerShareFrameRoutes(
       sortOrder: multipartNumber(fields.sortOrder, 0),
       availableFrom: multipartDate(fields.availableFrom),
       availableUntil: multipartDate(fields.availableUntil),
+      occasion: fields.occasion,
       published: multipartBoolean(fields.published),
       layout: upload.layout,
       image: upload.image,
@@ -129,6 +131,7 @@ export function registerShareFrameRoutes(
       sortOrder: number
       availableFrom: string | null
       availableUntil: string | null
+      occasion: string | null
       published: boolean
     }>
     return service.update({
