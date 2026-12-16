@@ -23,7 +23,8 @@ import {
   TopBar
 } from "../ui"
 import { FramePreview, SAMPLE_CAPTION } from "./FramePreview"
-import type { ShareFrameItem, ShareFrameLayout, ShareFrameOccasion } from "./types"
+import { CountryPicker } from "./CountryPicker"
+import type { ShareFrameCountry, ShareFrameItem, ShareFrameLayout, ShareFrameOccasion } from "./types"
 
 type FrameRef = Pick<ShareFrameItem, "key" | "version" | "title">
 
@@ -33,6 +34,7 @@ type MetadataDraft = {
   availableFrom: string
   availableUntil: string
   occasion: ShareFrameOccasion | null
+  regions: string[]
   published: boolean
 }
 
@@ -42,6 +44,7 @@ type MetadataChanges = Partial<{
   availableFrom: string | null
   availableUntil: string | null
   occasion: ShareFrameOccasion | null
+  regions: string[] | null
   published: boolean
 }>
 
@@ -70,6 +73,7 @@ const toDraft = (item: ShareFrameItem): MetadataDraft => ({
   availableFrom: item.availableFrom ?? "",
   availableUntil: item.availableUntil ?? "",
   occasion: item.occasion,
+  regions: item.regions ?? [],
   published: item.published
 })
 
@@ -80,12 +84,20 @@ function metadataChanges(draft: MetadataDraft, item: ShareFrameItem): MetadataCh
   if (draft.availableFrom !== (item.availableFrom ?? "")) changes.availableFrom = draft.availableFrom || null
   if (draft.availableUntil !== (item.availableUntil ?? "")) changes.availableUntil = draft.availableUntil || null
   if (draft.occasion !== item.occasion) changes.occasion = draft.occasion
+  if (draft.regions.join(",") !== (item.regions ?? []).join(",")) changes.regions = draft.regions.length ? draft.regions : null
   if (draft.published !== item.published) changes.published = draft.published
   return changes
 }
 
 const DATE_FORMAT = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
 const formatDate = (day: string) => DATE_FORMAT.format(new Date(`${day}T00:00:00Z`))
+
+/** Where a frame shows, for the frame list: everywhere, or its countries. */
+function regionLabel(regions: string[] | null, countries: readonly ShareFrameCountry[]): string | null {
+  if (!regions?.length) return null
+  const names = regions.map((code) => countries.find((country) => country.code === code)?.name ?? code)
+  return names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")
+}
 
 function windowLabel(from: string | null, until: string | null, occasion: ShareFrameOccasion | null): string {
   if (occasion === "anniversary") return "Each couple's anniversary"
@@ -150,6 +162,7 @@ function PreviewControls({
 export default function ShareFrameAdminClient() {
   const { adminFetch } = useAdmin()
   const [items, setItems] = useState<ShareFrameItem[]>([])
+  const [countries, setCountries] = useState<ShareFrameCountry[]>([])
   const [isLoaded, setIsLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<string | null>(null)
@@ -161,6 +174,7 @@ export default function ShareFrameAdminClient() {
   const [newLayout, setNewLayout] = useState<LayoutSelection | null>(null)
   const [newKey, setNewKey] = useState("")
   const [newShowsOn, setNewShowsOn] = useState<ShowsOn>("dates")
+  const [newRegions, setNewRegions] = useState<string[]>([])
   const [newShowSafeZones, setNewShowSafeZones] = useState(false)
   const [newCaption, setNewCaption] = useState(SAMPLE_CAPTION)
   const newImageUrl = useObjectUrl(newImage)
@@ -185,7 +199,9 @@ export default function ShareFrameAdminClient() {
 
   const fetchFrames = async (): Promise<ShareFrameItem[]> => {
     const response = await adminFetch("/admin/share-frames")
-    return ((await response.json()) as { items: ShareFrameItem[] }).items
+    const body = (await response.json()) as { items: ShareFrameItem[]; countries?: ShareFrameCountry[] }
+    if (body.countries) setCountries(body.countries)
+    return body.items
   }
 
   const reload = async () => {
@@ -345,6 +361,7 @@ export default function ShareFrameAdminClient() {
       if (from) body.set("availableFrom", from)
       if (until) body.set("availableUntil", until)
     }
+    if (newRegions.length) body.set("regions", newRegions.join(","))
     body.set("published", "false")
     body.set("layout", newLayout.text)
     body.set("image", newImage, newImage.name)
@@ -361,6 +378,7 @@ export default function ShareFrameAdminClient() {
         setNewLayout(null)
         setNewKey("")
         setNewShowsOn("dates")
+        setNewRegions([])
         if (newImageInputRef.current) newImageInputRef.current.value = ""
         if (newLayoutInputRef.current) newLayoutInputRef.current.value = ""
         setStatus(`Draft ${created.key} v${created.version} created`)
@@ -471,7 +489,7 @@ export default function ShareFrameAdminClient() {
                       <span className="truncate font-mono text-xs tabular-nums text-admin-muted">
                         {item.key} · v{item.version} · {item.sortOrder}
                       </span>
-                      <span className="truncate text-xs text-admin-fg-2">{windowLabel(item.availableFrom, item.availableUntil, item.occasion)}</span>
+                      <span className="truncate text-xs text-admin-fg-2">{[windowLabel(item.availableFrom, item.availableUntil, item.occasion), regionLabel(item.regions, countries)].filter(Boolean).join(" · ")}</span>
                       <PublishState published={item.published} />
                     </span>
                   </button>
@@ -557,6 +575,10 @@ export default function ShareFrameAdminClient() {
               <div className="flex flex-col gap-2">
                 <span className="text-[13px] leading-4 text-admin-fg-2">Shows on</span>
                 <Segmented value={newShowsOn} options={SHOWS_ON_OPTIONS} onChange={setNewShowsOn} />
+              </div>
+              <div className="flex flex-col gap-2">
+                <label htmlFor="new-share-frame-regions" className="text-[13px] leading-4 text-admin-fg-2">Countries</label>
+                <CountryPicker id="new-share-frame-regions" countries={countries} value={newRegions} onChange={setNewRegions} />
               </div>
               {newShowsOn === "dates" ? (
                 <div className="grid grid-cols-2 gap-3">
@@ -657,6 +679,14 @@ export default function ShareFrameAdminClient() {
                         // An anniversary frame takes each couple's own dates, so it keeps none of its own.
                         setDraft(occasion ? { ...draft, occasion, availableFrom: "", availableUntil: "" } : { ...draft, occasion })
                       }}
+                    />
+                  </PropertyRow>
+                  <PropertyRow label="Countries" htmlFor="share-frame-regions" align="start">
+                    <CountryPicker
+                      id="share-frame-regions"
+                      countries={countries}
+                      value={draft.regions}
+                      onChange={(regions) => setDraft({ ...draft, regions })}
                     />
                   </PropertyRow>
                   {draft.occasion ? null : (

@@ -108,7 +108,7 @@ export function registerShareFrameRoutes(
   app.post("/admin/share-frames", async (request) => {
     const upload = await readFrameUpload(request)
     const { fields } = upload
-    validateMultipartFields(fields, ["frameKey", "frameVersion", "title", "sortOrder", "availableFrom", "availableUntil", "occasion", "published"])
+    validateMultipartFields(fields, ["frameKey", "frameVersion", "title", "sortOrder", "availableFrom", "availableUntil", "occasion", "regions", "published"])
     return service.create({
       adminPassword: readAdminPassword(request),
       frameKey: (fields.frameKey ?? "").trim(),
@@ -118,6 +118,7 @@ export function registerShareFrameRoutes(
       availableFrom: multipartDate(fields.availableFrom),
       availableUntil: multipartDate(fields.availableUntil),
       occasion: fields.occasion,
+      regions: fields.regions,
       published: multipartBoolean(fields.published),
       layout: upload.layout,
       image: upload.image,
@@ -132,6 +133,7 @@ export function registerShareFrameRoutes(
       availableFrom: string | null
       availableUntil: string | null
       occasion: string | null
+      regions: string[] | null
       published: boolean
     }>
     return service.update({

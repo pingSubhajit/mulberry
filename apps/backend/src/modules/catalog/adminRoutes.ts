@@ -6,13 +6,14 @@ import { readAdminPassword, requireAdminPassword } from "../../infra/http/adminA
 export const CATALOG_ADMIN_ROUTE = /^\/admin\/(stickers|wallpapers|share-frames)(\/|\?|$)/
 
 /**
- * A JSON field's expected type; `date` is a YYYY-MM-DD string or null and `nullableString` a
- * string or null, both checked in full by the service.
+ * A JSON field's expected type; `date` is a YYYY-MM-DD string or null, `nullableString` a string
+ * or null and `nullableStringList` a list of strings or null, all checked in full by the service.
  */
-type FieldType = "string" | "number" | "boolean" | "date" | "nullableString"
+type FieldType = "string" | "number" | "boolean" | "date" | "nullableString" | "nullableStringList"
 
 function matchesType(value: unknown, type: FieldType): boolean {
   if (type === "date" || type === "nullableString") return value === null || typeof value === "string"
+  if (type === "nullableStringList") return value === null || (Array.isArray(value) && value.every((item) => typeof item === "string"))
   if (typeof value !== type) return false
   return typeof value !== "number" || (Number.isSafeInteger(value) && value >= -2147483648 && value <= 2147483647)
 }
@@ -30,7 +31,7 @@ export function registerCatalogAdminHooks(app: FastifyInstance, password?: strin
     if (request.method === "DELETE" || request.url.split("?")[0].endsWith("/restore")) allowed = { confirm: "boolean" }
     else if (request.method === "POST" && request.url.split("?")[0].endsWith("/copy")) allowed = { newVersion: "number" }
     else if (request.method === "PATCH" && /\/stickers\/[^/]+(?:\?|$)/.test(request.url)) allowed = { sortOrder: "number" }
-    else if (request.method === "PATCH" && request.url.startsWith("/admin/share-frames")) allowed = { title: "string", sortOrder: "number", availableFrom: "date", availableUntil: "date", occasion: "nullableString", published: "boolean" }
+    else if (request.method === "PATCH" && request.url.startsWith("/admin/share-frames")) allowed = { title: "string", sortOrder: "number", availableFrom: "date", availableUntil: "date", occasion: "nullableString", regions: "nullableStringList", published: "boolean" }
     else if (request.method === "PATCH") allowed = { title: "string", description: "string", sortOrder: "number", published: "boolean", ...(request.url.startsWith("/admin/stickers") ? { featured: "boolean" } : {}) }
     for (const [key, value] of Object.entries(body)) {
       if (!allowed[key] || !matchesType(value, allowed[key])) {
