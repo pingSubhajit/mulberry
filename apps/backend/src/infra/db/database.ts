@@ -373,6 +373,10 @@ export async function runMigrations(db: Pick<Database, "query">): Promise<void> 
     ALTER TABLE share_frames
       ADD COLUMN IF NOT EXISTS occasion TEXT;
 
+    -- ISO country codes a frame is limited to, as a JSON array; null for everywhere.
+    ALTER TABLE share_frames
+      ADD COLUMN IF NOT EXISTS regions JSONB;
+
     -- One anniversary reminder per account per anniversary, however many servers are running.
     CREATE TABLE IF NOT EXISTS anniversary_reminders (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

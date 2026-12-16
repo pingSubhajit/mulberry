@@ -131,11 +131,12 @@ const SNAPSHOT_COLUMNS = {
   wallpapers: ["id", "title", "description", "storage_path", "thumbnail_path", "preview_path", "full_path", "width", "height", "dominant_color", "sort_order", "published_at", "created_at", "updated_at"],
   sticker_packs: ["pack_key", "pack_version", "title", "description", "cover_thumbnail_path", "cover_full_path", "sort_order", "featured", "published_at", "content_locked", "created_at", "updated_at"],
   stickers: ["pack_key", "pack_version", "sticker_id", "sort_order", "thumbnail_path", "full_path", "width", "height", "created_at", "updated_at"],
-  share_frames: ["frame_key", "frame_version", "title", "sort_order", "available_from", "available_until", "original_path", "full_path", "thumbnail_path", "width", "height", "layout", "published_at", "content_locked", "created_at", "updated_at"],
+  share_frames: ["frame_key", "frame_version", "title", "sort_order", "available_from", "available_until", "original_path", "full_path", "thumbnail_path", "width", "height", "layout", "published_at", "content_locked", "occasion", "regions", "created_at", "updated_at"],
 }
 async function upsertSnapshot(db: Pick<Database, "query">, table: keyof typeof SNAPSHOT_COLUMNS, keys: string[], row: Record<string, unknown>) {
   const columns = SNAPSHOT_COLUMNS[table]
   await db.query(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})
     ON CONFLICT (${keys.join(", ")}) DO UPDATE SET ${columns.filter((key) => !keys.includes(key)).map((key) => `${key} = EXCLUDED.${key}`).join(", ")}`,
-  columns.map((key) => row[key]))
+  // node-postgres sends a JS array as a Postgres array; the JSONB columns (regions) need JSON.
+  columns.map((key) => (Array.isArray(row[key]) ? JSON.stringify(row[key]) : row[key])))
 }

@@ -12,6 +12,8 @@ export interface ShareFrameRow {
   available_until: string | null
   /** Set for a frame shown on a couple's own date instead of between fixed dates. */
   occasion: ShareFrameOccasion | null
+  /** ISO country codes the frame is limited to; null for everywhere. */
+  regions: string[] | null
   original_path: string
   full_path: string
   thumbnail_path: string
@@ -24,11 +26,20 @@ export interface ShareFrameRow {
   updated_at: string
 }
 
-type RawShareFrameRow = Omit<ShareFrameRow, "available_from" | "available_until" | "occasion"> & {
+type RawShareFrameRow = Omit<ShareFrameRow, "available_from" | "available_until" | "occasion" | "regions"> & {
   available_from: string | Date | null
   available_until: string | Date | null
   /** Missing from history snapshots taken before occasions existed. */
   occasion?: string | null
+  /** JSONB: a parsed array, or its text; missing from snapshots taken before regions existed. */
+  regions?: unknown
+}
+
+function regionList(value: unknown): string[] | null {
+  const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value
+  if (!Array.isArray(parsed)) return null
+  const codes = parsed.filter((code): code is string => typeof code === "string")
+  return codes.length ? codes : null
 }
 
 /**
@@ -56,6 +67,7 @@ export function normalizeShareFrameRow(row: RawShareFrameRow): ShareFrameRow {
     available_from: calendarDate(row.available_from),
     available_until: calendarDate(row.available_until),
     occasion: row.occasion && isShareFrameOccasion(row.occasion) ? row.occasion : null,
+    regions: regionList(row.regions),
   }
 }
 

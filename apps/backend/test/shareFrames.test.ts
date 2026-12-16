@@ -493,4 +493,69 @@ describe("share frame catalog", () => {
       expect(await keysFor(new Date("2026-06-01T00:00:00Z"))).toEqual(["anniversary:2027-02-28:2027-03-03"])
     })
   })
+
+  describe("regional frames", () => {
+    const diwaliLayout = { ...realLayout, key: "diwali" }
+    const createDiwali = (values: Record<string, string> = {}) =>
+      create({ frameKey: "diwali", title: "Diwali", sortOrder: "35", regions: "in, np", ...values }, diwaliLayout)
+    const setZone = (userId: string, zone: string | null) => db.query("UPDATE users SET time_zone = $1 WHERE id = $2", [zone, userId])
+    const keys = async () => (await catalog.listPublished({ userId: "user-1" })).items.map((item) => item.key)
+
+    it("takes country codes, refuses unknown ones, and lists the countries for the admin", async () => {
+      const created = await createDiwali()
+      expect(created.statusCode, created.body).toBe(200)
+      expect(created.json()).toMatchObject({ key: "diwali", regions: ["IN", "NP"] })
+      const unknown = await create({ frameKey: "other", title: "Other", regions: "IN,XX" }, { ...realLayout, key: "other" })
+      expect(unknown.statusCode).toBe(400)
+      expect(unknown.json().message).toContain("unknown: XX")
+
+      const url = "/admin/share-frames/diwali/1"
+      expect((await json("PATCH", url, { regions: ["us", "IN", "US"] })).json()).toMatchObject({ regions: ["IN", "US"] })
+      expect((await json("PATCH", url, { regions: "IN" } as unknown as object)).statusCode).toBe(400)
+      expect((await json("POST", `${url}/copy`, { newVersion: 2 })).json()).toMatchObject({ regions: ["IN", "US"] })
+      expect((await json("PATCH", url, { regions: [] })).json()).toMatchObject({ regions: null })
+
+      const admin = (await get("/admin/share-frames")).json() as { countries: { code: string; name: string }[] }
+      expect(admin.countries).toContainEqual({ code: "IN", name: "India" })
+      expect(admin.countries.length).toBeGreaterThan(200)
+    })
+
+    it("goes only to couples where either partner is in one of its countries", async () => {
+      await create({ frameKey: "polaroid", title: "Polaroid", sortOrder: "10", published: "true" }, { ...realLayout, key: "polaroid" })
+      await createDiwali({ published: "true" })
+
+      // An unknown zone, or UTC, gets only the frames for everywhere.
+      expect(await keys()).toEqual(["polaroid"])
+      await setZone("user-1", "UTC")
+      expect(await keys()).toEqual(["polaroid"])
+      // An older zone name still counts.
+      await setZone("user-1", "Asia/Calcutta")
+      expect(await keys()).toEqual(["polaroid", "diwali"])
+      expect((await publicList()).json().items.map((item: { key: string }) => item.key)).toEqual(["polaroid", "diwali"])
+
+      // In the US, but paired with someone in Nepal.
+      await setZone("user-1", "America/Los_Angeles")
+      expect(await keys()).toEqual(["polaroid"])
+      await db.query("INSERT INTO users (id, google_subject, email, time_zone) VALUES ('user-2', 'google-2', 'two@example.com', 'Asia/Kathmandu')")
+      await db.query("INSERT INTO pair_sessions (id, user_one_id, user_two_id) VALUES ('pair-1', 'user-2', 'user-1')")
+      expect(await keys()).toEqual(["polaroid", "diwali"])
+      expect((await catalog.listPublished()).items.map((item) => item.key)).toEqual(["polaroid"])
+    })
+
+    it("restores regions and occasions from history", async () => {
+      await createDiwali()
+      await json("PATCH", "/admin/share-frames/diwali/1", { regions: ["US"] })
+      const change = (await history())[0]
+      expect(change.current).toMatchObject({ regions: ["US"] })
+      const restored = await json("POST", `/admin/share-frames/history/${change.id}/restore`, { confirm: true })
+      expect(restored.statusCode, restored.body).toBe(200)
+      expect((await get("/admin/share-frames/diwali/1")).json()).toMatchObject({ regions: ["IN", "NP"] })
+
+      await create({ frameKey: "anniversary", title: "Anniversary", occasion: "anniversary" }, { ...realLayout, key: "anniversary" })
+      await json("PATCH", "/admin/share-frames/anniversary/1", { occasion: null })
+      const occasionChange = (await history())[0]
+      await json("POST", `/admin/share-frames/history/${occasionChange.id}/restore`, { confirm: true })
+      expect((await get("/admin/share-frames/anniversary/1")).json()).toMatchObject({ occasion: "anniversary" })
+    })
+  })
 })

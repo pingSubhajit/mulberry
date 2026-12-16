@@ -13,6 +13,7 @@ Scope of the first version: iOS (iPhone and iPad) and Android. The Mac comes lat
 - By default the screen shows the user's real lock-screen image, exactly as Mulberry composes it. The Wallpaper tool can switch to the fallback wallpaper instead.
 - The caption defaults to "Look what <partner name> drew on my lock screen". With no partner name, use "my love". The user can edit it, up to 60 characters.
 - Seasonal frames have date windows. During a window, the seasonal frame comes first and is preselected; otherwise Polaroid is preselected.
+- A frame can be limited to some countries, as Diwali is to South Asia and its diaspora (see [Regional frames](#regional-frames)). Several frames can show at once, as two festivals in the same days; only the first is preselected.
 - The anniversary frame shows around each couple's own anniversary. The server gives it that couple's window, so the apps treat it like any seasonal frame (see [Occasion frames](#occasion-frames)).
 - The only entry point in the first version is a share button on the canvas.
 
@@ -122,7 +123,7 @@ Frames follow [server-driven-content.md](server-driven-content.md): stable ident
 
 - **Identity:** `(frameKey, frameVersion)`. The key is lowercase and hyphenated, e.g. `valentines`; the version is a positive integer.
 - **Locked once published:** the image and the layout of a published version never change. To change art or layout, copy to a new version, edit the draft and publish it.
-- **Always editable:** `title`, `sortOrder`, `availableFrom`, `availableUntil`, `occasion` and visibility.
+- **Always editable:** `title`, `sortOrder`, `availableFrom`, `availableUntil`, `occasion`, `regions` and visibility.
 - **Date windows:** `availableFrom` and `availableUntil` are optional local calendar dates (`YYYY-MM-DD`), both inclusive. A frame with no window is always available. The admin resets seasonal windows each year.
 
 ### Occasion frames
@@ -134,6 +135,16 @@ A frame with an `occasion` shows on a date from each couple's own life instead o
 - **First year:** it starts from the first anniversary, not the day the date was set.
 - **29 February:** in other years the anniversary falls on 28 February.
 - **Apps:** nothing new. The item looks like any seasonal frame, so apps released before occasions existed show it, put it first and preselect it on the right days.
+
+### Regional frames
+
+`regions` lists the ISO 3166-1 alpha-2 countries a frame is limited to, as `["IN", "NP"]`; null means everywhere.
+
+- **Where someone is:** the country of their device's time zone, which every app sends (`x-time-zone`, stored as `users.time_zone`). The table of zones and their countries, older names like `Asia/Calcutta` included, is generated from the IANA time zone database into `apps/backend/src/modules/shareFrames/timeZoneCountries.ts` by `npx tsx scripts/generate-time-zone-countries.ts` (run in `apps/backend`); rerun it when tzdata changes.
+- **Couples share festivals:** a regional frame goes to a couple when either partner is in one of its countries, so both partners see every festival either of them celebrates.
+- **Unknown:** someone whose country can't be told (no time zone yet, or UTC), and whose partner's can't either, gets only the frames for everywhere.
+- **Apps:** nothing new. Frames that don't reach someone are left out of their `GET /share-frames`; the items keep their shape.
+- **Overlaps:** frames that reach someone all show, seasonal ones first by `sortOrder`, so the one with the lower `sortOrder` is preselected.
 
 ### Anniversary reminder
 
@@ -147,10 +158,10 @@ While an anniversary frame is published, each partner gets a push on the anniver
 
 | Method and route | Input | Result |
 | --- | --- | --- |
-| `GET /admin/share-frames` | None | `items`: every version, drafts included, with metadata, visibility, `contentLocked`, URLs and layout |
+| `GET /admin/share-frames` | None | `items`: every version, drafts included, with metadata, visibility, `contentLocked`, URLs and layout; `countries`: every code a frame can be limited to, with its name |
 | `GET /admin/share-frames/:key/:version` | None | One version |
-| `POST /admin/share-frames` | Multipart: `frameKey`, `frameVersion` (default 1), `title`, optional `sortOrder`, `availableFrom`, `availableUntil`, `occasion`, `published`; `layout` (JSON string); one `image` file | New version, a draft by default. Duplicate or previously used versions return 409 |
-| `PATCH /admin/share-frames/:key/:version` | JSON: any of `title`, `sortOrder`, `availableFrom`, `availableUntil` (string or null), `occasion` (`"anniversary"` or null), `published` | Updated metadata; publishing locks the content |
+| `POST /admin/share-frames` | Multipart: `frameKey`, `frameVersion` (default 1), `title`, optional `sortOrder`, `availableFrom`, `availableUntil`, `occasion`, `regions` (comma-separated codes), `published`; `layout` (JSON string); one `image` file | New version, a draft by default. Duplicate or previously used versions return 409 |
+| `PATCH /admin/share-frames/:key/:version` | JSON: any of `title`, `sortOrder`, `availableFrom`, `availableUntil` (string or null), `occasion` (`"anniversary"` or null), `regions` (list of codes, or null), `published` | Updated metadata; publishing locks the content |
 | `PUT /admin/share-frames/:key/:version/content` | Multipart: optional `image`, optional `layout` | Replaces a draft's image and/or layout; 409 if locked |
 | `POST /admin/share-frames/:key/:version/copy` | JSON `newVersion` | Copies to an unpublished, unlocked draft |
 | `DELETE /admin/share-frames/:key/:version` | JSON `confirm: true` after approval | Removes the row; keeps the assets and history; 409 `CONFIRMATION_REQUIRED` without confirmation |
@@ -170,7 +181,7 @@ Admin items have the public item's fields (below) plus `originalUrl`, `published
 
 ### Public (bearer token)
 
-`GET /share-frames` returns every published frame, in or out of its window. The client filters by its own local date. Occasion frames carry the caller's own window, or are left out (see [Occasion frames](#occasion-frames)).
+`GET /share-frames` returns every published frame, in or out of its window. The client filters by its own local date. Occasion frames carry the caller's own window, or are left out (see [Occasion frames](#occasion-frames)), and regional frames are left out for couples outside their countries (see [Regional frames](#regional-frames)).
 
 ```json
 {

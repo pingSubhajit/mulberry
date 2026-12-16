@@ -12,6 +12,7 @@ import {
   ShareFrameOccasions,
   type ShareFrameOccasion,
 } from "./occasions.js"
+import { countryOfTimeZone, frameReachesCountries, isKnownCountry, shareFrameCountries, type ShareFrameCountry } from "./regions.js"
 import { calendarDate, normalizeShareFrameRow, type ShareFrameRow } from "./rows.js"
 import type { ShareFrameStorage } from "./storage.js"
 
@@ -35,6 +36,8 @@ export interface ShareFrameCatalogItem {
 export interface ShareFrameAdminItem extends ShareFrameCatalogItem {
   /** Shown on each couple's own date instead of between `availableFrom` and `availableUntil`. */
   occasion: ShareFrameOccasion | null
+  /** ISO country codes the frame is limited to; null for everywhere. */
+  regions: string[] | null
   message?: string
   originalUrl: string
   published: boolean
@@ -59,6 +62,8 @@ export interface CreateShareFrameInput {
   availableFrom?: string | null
   availableUntil?: string | null
   occasion?: string | null
+  /** Country codes, as a list or comma-separated; empty or null for everywhere. */
+  regions?: string | readonly string[] | null
   published?: boolean
   /** The layout JSON, as sent. */
   layout?: string
@@ -74,6 +79,7 @@ export interface UpdateShareFrameInput {
   availableFrom?: string | null
   availableUntil?: string | null
   occasion?: string | null
+  regions?: string | readonly string[] | null
   published?: boolean
 }
 
@@ -139,10 +145,28 @@ function requireDatesOrOccasion(occasion: ShareFrameOccasion | null, from: strin
   }
 }
 
-interface AnniversaryViewerRow {
+/** A list of known country codes, or null for everywhere. Undefined means "not supplied". */
+export function parseRegions(value: string | readonly string[] | null | undefined): string[] | null | undefined {
+  if (value === undefined || value === null) return value
+  const raw = typeof value === "string" ? value.split(",") : value
+  const codes = [...new Set(raw.map((code) => code.trim().toUpperCase()).filter(Boolean))].sort()
+  const unknown = codes.filter((code) => !isKnownCountry(code))
+  if (unknown.length) throw invalid(`regions must be ISO country codes such as IN or US; unknown: ${unknown.join(", ")}`)
+  return codes.length ? codes : null
+}
+
+/** The frame list's view of who is asking: their anniversary, and the countries of both partners. */
+interface ViewerRow {
   anniversary_date: string | Date | null
   time_zone: string | null
   pair_session_id: string | null
+  partner_time_zone: string | null
+}
+
+interface ViewerContext {
+  anniversary: Pick<ShareFrameCatalogItem, "availableFrom" | "availableUntil"> | null
+  /** The countries either partner is in, from their time zones; empty when neither is known. */
+  countries: Set<string>
 }
 
 function requireTitle(raw: string | undefined): string {
@@ -169,6 +193,8 @@ export class ShareFrameCatalogService {
    * Every published frame, in or out of its window: apps filter by their own local date. An
    * anniversary frame goes only to someone paired with an anniversary on their profile, carrying
    * the window of their current or next anniversary, so apps treat it like any seasonal frame.
+   * A regional frame goes only to couples where either partner's time zone is in one of its
+   * countries.
    */
   async listPublished(viewer?: ShareFrameViewer): Promise<{ items: ShareFrameCatalogItem[] }> {
     const rows = await this.db.query<ShareFrameRow>(`
@@ -177,14 +203,16 @@ export class ShareFrameCatalogService {
       ORDER BY sort_order ASC, frame_key ASC, frame_version DESC
     `)
     const frames = rows.rows.map(normalizeShareFrameRow)
-    const anniversary = frames.some((frame) => frame.occasion === "anniversary") && viewer
-      ? await this.anniversaryWindow(viewer)
-      : null
+    const needsViewer = frames.some((frame) => frame.occasion !== null || frame.regions !== null)
+    const context: ViewerContext = needsViewer && viewer
+      ? await this.viewerContext(viewer)
+      : { anniversary: null, countries: new Set() }
     const items: ShareFrameCatalogItem[] = []
     for (const frame of frames) {
+      if (!frameReachesCountries(frame.regions, context.countries)) continue
       if (frame.occasion === "anniversary") {
-        if (!anniversary) continue
-        items.push({ ...this.toCatalogItem(frame), ...anniversary })
+        if (!context.anniversary) continue
+        items.push({ ...this.toCatalogItem(frame), ...context.anniversary })
       } else {
         items.push(this.toCatalogItem(frame))
       }
@@ -192,31 +220,37 @@ export class ShareFrameCatalogService {
     return { items }
   }
 
-  /** The viewer's current or next anniversary window, or null when they aren't paired or have no date. */
-  private async anniversaryWindow(viewer: ShareFrameViewer): Promise<Pick<ShareFrameCatalogItem, "availableFrom" | "availableUntil"> | null> {
-    const rows = await this.db.query<AnniversaryViewerRow>(`
-      SELECT p.anniversary_date, u.time_zone, s.id AS pair_session_id
+  private async viewerContext(viewer: ShareFrameViewer): Promise<ViewerContext> {
+    const rows = await this.db.query<ViewerRow>(`
+      SELECT p.anniversary_date, u.time_zone, s.id AS pair_session_id, partner.time_zone AS partner_time_zone
       FROM users u
       LEFT JOIN user_profiles p ON p.user_id = u.id
       LEFT JOIN pair_sessions s ON s.user_one_id = u.id OR s.user_two_id = u.id
+      LEFT JOIN users partner ON partner.id = CASE WHEN s.user_one_id = u.id THEN s.user_two_id ELSE s.user_one_id END
       WHERE u.id = $1
       LIMIT 1
     `, [viewer.userId])
     const row = rows.rows[0]
+    const countries = new Set<string>()
+    for (const zone of [row?.time_zone, row?.partner_time_zone]) {
+      const country = countryOfTimeZone(zone)
+      if (country) countries.add(country)
+    }
     const startDate = calendarDate(row?.anniversary_date ?? null)
-    if (!row?.pair_session_id || !startDate) return null
+    if (!row?.pair_session_id || !startDate) return { anniversary: null, countries }
     const today = localCalendarDate(viewer.now ?? new Date(), row.time_zone)
     const occurrence = currentOrNextAnniversary(startDate, today)
-    return { availableFrom: occurrence.availableFrom, availableUntil: occurrence.availableUntil }
+    return { anniversary: { availableFrom: occurrence.availableFrom, availableUntil: occurrence.availableUntil }, countries }
   }
 
-  async listForAdmin(adminPassword?: string): Promise<{ items: ShareFrameAdminItem[] }> {
+  /** Every version, with the countries a frame can be limited to. */
+  async listForAdmin(adminPassword?: string): Promise<{ items: ShareFrameAdminItem[]; countries: ShareFrameCountry[] }> {
     this.requireAdmin(adminPassword)
     const rows = await this.db.query<ShareFrameRow>(`
       SELECT * FROM share_frames
       ORDER BY sort_order ASC, frame_key ASC, frame_version DESC
     `)
-    return { items: rows.rows.map((row) => this.toAdminItem(normalizeShareFrameRow(row))) }
+    return { items: rows.rows.map((row) => this.toAdminItem(normalizeShareFrameRow(row))), countries: shareFrameCountries() }
   }
 
   async getForAdmin(adminPassword: string | undefined, frameKey: string, frameVersion: number): Promise<ShareFrameAdminItem> {
@@ -239,6 +273,7 @@ export class ShareFrameCatalogService {
     requireWindow(availableFrom, availableUntil)
     const occasion = parseOccasion(input.occasion) ?? null
     requireDatesOrOccasion(occasion, availableFrom, availableUntil)
+    const regions = parseRegions(input.regions) ?? null
     if (input.layout === undefined) throw invalid("layout is required: send the layout JSON as a form field")
     if (!input.image) throw invalid("image is required: send the frame PNG as the image file")
 
@@ -258,13 +293,13 @@ export class ShareFrameCatalogService {
       INSERT INTO share_frames (
         frame_key, frame_version, title, sort_order, available_from, available_until,
         original_path, full_path, thumbnail_path, width, height, layout,
-        published_at, content_locked, occasion, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10, $11, $12::jsonb, $13::timestamptz, $14, $15, NOW(), NOW())
+        published_at, content_locked, occasion, regions, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10, $11, $12::jsonb, $13::timestamptz, $14, $15, $16::jsonb, NOW(), NOW())
       RETURNING *
     `, [
       input.frameKey, input.frameVersion, title, input.sortOrder ?? 0, availableFrom, availableUntil,
       paths.original, paths.full, paths.thumbnail, decoded.width, decoded.height, JSON.stringify(layout),
-      published ? new Date().toISOString() : null, published, occasion,
+      published ? new Date().toISOString() : null, published, occasion, regions === null ? null : JSON.stringify(regions),
     ])
     return this.toAdminItem(normalizeShareFrameRow(rows.rows[0]))
   }
@@ -286,6 +321,8 @@ export class ShareFrameCatalogService {
     const parsedOccasion = parseOccasion(input.occasion)
     const occasion = parsedOccasion === undefined ? current.occasion : parsedOccasion
     requireDatesOrOccasion(occasion, availableFrom, availableUntil)
+    const parsedRegions = parseRegions(input.regions)
+    const regions = parsedRegions === undefined ? current.regions : parsedRegions
     if (input.sortOrder !== undefined && !Number.isSafeInteger(input.sortOrder)) throw invalid("sortOrder must be an integer")
 
     const rows = await this.db.query<ShareFrameRow>(`
@@ -295,6 +332,7 @@ export class ShareFrameCatalogService {
         available_from = $5::date,
         available_until = $6::date,
         occasion = $8,
+        regions = $9::jsonb,
         content_locked = content_locked OR COALESCE($7::boolean, FALSE),
         published_at = CASE
           WHEN $7::boolean IS NULL THEN published_at
@@ -306,7 +344,7 @@ export class ShareFrameCatalogService {
       RETURNING *
     `, [
       input.frameKey, input.frameVersion, title, input.sortOrder ?? current.sort_order,
-      availableFrom, availableUntil, input.published ?? null, occasion,
+      availableFrom, availableUntil, input.published ?? null, occasion, regions === null ? null : JSON.stringify(regions),
     ])
     return this.toAdminItem(normalizeShareFrameRow(rows.rows[0]))
   }
@@ -368,10 +406,10 @@ export class ShareFrameCatalogService {
     await this.db.query(`
       INSERT INTO share_frames (
         frame_key, frame_version, title, sort_order, available_from, available_until,
-        original_path, full_path, thumbnail_path, width, height, layout, published_at, content_locked, occasion
+        original_path, full_path, thumbnail_path, width, height, layout, published_at, content_locked, occasion, regions
       )
       SELECT frame_key, $3::integer, title, sort_order, available_from, available_until,
-        original_path, full_path, thumbnail_path, width, height, layout, NULL::timestamptz, FALSE, occasion
+        original_path, full_path, thumbnail_path, width, height, layout, NULL::timestamptz, FALSE, occasion, regions
       FROM share_frames WHERE frame_key = $1 AND frame_version = $2
     `, [input.frameKey, input.frameVersion, newVersion])
     return this.toAdminItem(await this.requireRow(input.frameKey, newVersion))
@@ -466,6 +504,7 @@ export class ShareFrameCatalogService {
     return {
       ...this.toCatalogItem(row),
       occasion: row.occasion,
+      regions: row.regions,
       originalUrl: this.requireStorage().publicUrl(row.original_path),
       published: row.published_at !== null,
       contentLocked: row.content_locked || row.published_at !== null,

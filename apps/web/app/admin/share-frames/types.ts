@@ -44,6 +44,9 @@ export type ShareFrameLayout = {
 /** A frame shown on each couple's own date instead of between fixed dates. */
 export type ShareFrameOccasion = "anniversary"
 
+/** A country a frame can be limited to. */
+export type ShareFrameCountry = { code: string; name: string }
+
 export type ShareFrameItem = {
   key: string
   version: number
@@ -52,6 +55,8 @@ export type ShareFrameItem = {
   availableFrom: string | null
   availableUntil: string | null
   occasion: ShareFrameOccasion | null
+  /** ISO country codes the frame is limited to; null for everywhere. */
+  regions: string[] | null
   frameUrl: string
   thumbnailUrl: string
   originalUrl: string

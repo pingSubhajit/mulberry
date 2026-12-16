@@ -63,6 +63,8 @@ curl --fail-with-body -sS -X PATCH "$API/admin/share-frames/christmas/1" -H "x-a
 
 Seasonal windows: Christmas 15–26 December, New Year's 27 December–2 January, Halloween 20 October–1 November, Diwali from about 10 days before to the day after (it moves every year). Valentine's has no window: it is always available.
 
+Regional frames take `regions`: ISO country codes, comma-separated in the create form (`-F regions=IN,NP`) or a JSON list in PATCH (`{"regions":["IN","NP"]}`, null for everywhere). A couple gets a regional frame when either partner's time zone is in one of its countries. Diwali is limited to `IN,NP,LK,SG,MY,MU,FJ,TT,GY,SR` and sorts before Halloween (35), so it opens first while both are on; every other frame is for everywhere.
+
 The anniversary frame takes `occasion=anniversary` and no dates: the server gives each couple their own window, and sends each partner a reminder push on the day while it's published (see [share-frames.md](../../../../docs/share-frames.md#occasion-frames)). Never publish it as a plain frame with no window, or everyone sees it every day. It needs the backend with occasion support, so check `GET /admin/share-frames` items carry an `occasion` field before uploading it.
 
 ### Later frames
@@ -84,7 +86,7 @@ The eight v1 frames live in `temp/share-frames/v1/<key>/` (git-ignored, on this 
 | `plain` | Plain | 20 | none |
 | `valentines` | Valentine's | 30 | none |
 | `halloween` | Halloween | 40 | 20 Oct–1 Nov |
-| `diwali` | Diwali | 50 | ~10 days before Diwali to the day after |
+| `diwali` | Diwali | 35 | ~10 days before Diwali to the day after; regions `IN,NP,LK,SG,MY,MU,FJ,TT,GY,SR` |
 | `christmas` | Christmas | 60 | 15–26 Dec |
 | `lavender-black` | Lavender Black | 70 | none |
 | `spring-kittens` | Spring Kittens | 80 | none |
@@ -103,7 +105,7 @@ polaroid|Polaroid|10||
 plain|Plain|20||
 valentines|Valentine's|30||
 halloween|Halloween|40|YYYY-10-20|YYYY-11-01
-diwali|Diwali|50|YYYY-MM-DD|YYYY-MM-DD
+diwali|Diwali|35|YYYY-MM-DD|YYYY-MM-DD
 christmas|Christmas|60|YYYY-12-15|YYYY-12-26
 lavender-black|Lavender Black|70||
 spring-kittens|Spring Kittens|80||
