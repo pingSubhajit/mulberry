@@ -106,7 +106,10 @@ export async function sendDueAnniversaryReminders(
   return sent
 }
 
-/** Runs `sendDueAnniversaryReminders` every 15 minutes. */
+/**
+ * Runs `sendDueAnniversaryReminders` every 15 minutes, from 15 minutes after start, so starting
+ * the server adds no database work of its own.
+ */
 export class AnniversaryReminderScheduler {
   private timer: ReturnType<typeof setInterval> | null = null
   private inFlight: Promise<void> | null = null
@@ -121,7 +124,6 @@ export class AnniversaryReminderScheduler {
     if (this.timer) return
     this.timer = setInterval(() => void this.runOnce(), this.options.intervalMs ?? DEFAULT_INTERVAL_MS)
     this.timer.unref()
-    void this.runOnce()
   }
 
   /** Stops the timer and waits for a pass under way, so it doesn't outlive the database. */
