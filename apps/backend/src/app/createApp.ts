@@ -36,6 +36,7 @@ import { createStickerStorage, StickerCatalogService } from "../modules/stickers
 import { ShareFrameCatalogService } from "../modules/shareFrames/service.js"
 import { createShareFrameStorage, type ShareFrameStorage } from "../modules/shareFrames/storage.js"
 import { registerShareFrameRoutes } from "../modules/shareFrames/routes.js"
+import { AnniversaryReminderScheduler, type AnniversaryReminderOptions } from "../modules/shareFrames/anniversaryReminders.js"
 import { requireSessionContext } from "../modules/_shared/session.js"
 import { registerWhatsNewRoutes } from "../modules/whatsNew/routes.js"
 import { StreakService } from "../modules/streak/service.js"
@@ -100,6 +101,8 @@ export interface CreateAppOptions {
   canvasPhotoStorage?: CanvasPhotoStorage | null
   /** The unused-photo sweep's timing, or false to leave it off. */
   canvasPhotoSweep?: CanvasPhotoSweeperOptions | false
+  /** The anniversary reminder pass's timing, or false to leave it off. */
+  anniversaryReminders?: AnniversaryReminderOptions | false
   /** Stands in for Firebase Remote Config; null leaves it unconfigured. */
   remoteConfig?: RemoteConfigClient | null
 }
@@ -178,6 +181,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   const canvasPhotoSweeper = options.canvasPhotoSweep === false
     ? null
     : new CanvasPhotoSweeper(db, canvasPhotoStorage, options.canvasPhotoSweep)
+  const anniversaryReminders = options.anniversaryReminders === false
+    ? null
+    : new AnniversaryReminderScheduler(db, pushDispatchService, options.anniversaryReminders)
   const pairingService = new PairingService(db, bootstrapService, pushDispatchService, analytics, canvasPhotoService)
   const reactionsService = new ReactionsService(db, pushDispatchService, analytics)
   const canvasService = new CanvasService(db, streakService, pushDispatchService, analytics)
@@ -218,6 +224,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.addHook("onClose", async () => {
     pushDispatchService.dispose()
     await canvasPhotoSweeper?.stop()
+    await anniversaryReminders?.stop()
     if (analyticsWorker) {
       analyticsWorker.stop()
       await flushWithin(analyticsWorker.flush(), ANALYTICS_SHUTDOWN_FLUSH_MS)
@@ -266,6 +273,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     analyticsWorker.start()
   }
   canvasPhotoSweeper?.start()
+  anniversaryReminders?.start()
   if (analyticsWorker && options.analyticsBackfill !== false) {
     const backfillCutoff = new Date()
     void runAnalyticsBackfill(db, analytics, backfillCutoff).catch((error: unknown) => {

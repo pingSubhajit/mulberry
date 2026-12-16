@@ -1,7 +1,13 @@
-import { getMessaging, type Messaging, type ApnsConfig, type ApsAlert } from "firebase-admin/messaging"
+import { getMessaging, type AndroidNotification, type Messaging, type ApnsConfig, type ApsAlert } from "firebase-admin/messaging"
 import type { DevicePlatform } from "../../contracts/devices.js"
 import { firebaseApp, type FirebaseCredentials } from "../firebase/app.js"
-import type { MulberryPushMessage, PushSendResult, PushSender, ReactionLiveActivityMessage } from "./types.js"
+import type {
+  AnniversaryReminderPushPayload,
+  MulberryPushMessage,
+  PushSendResult,
+  PushSender,
+  ReactionLiveActivityMessage,
+} from "./types.js"
 
 export class NoopPushSender implements PushSender {
   readonly sentMessages: MulberryPushMessage[] = []
@@ -36,6 +42,7 @@ export class FirebaseAdminPushSender implements PushSender {
       { platform: "MACOS", tokens: message.tokens.filter((token) => macs.has(token)) },
     ]
     const invalidTokens: string[] = []
+    const notification = androidNotification(message)
     for (const group of groups) {
       if (group.tokens.length === 0) continue
       const result = await this.messaging.sendEachForMulticast({
@@ -45,6 +52,7 @@ export class FirebaseAdminPushSender implements PushSender {
           priority: message.android.priority,
           collapseKey: message.android.collapseKey,
           ttl: message.android.ttlMs,
+          ...(notification ? { notification } : {}),
         },
         apns: applePushConfiguration(message, group.platform),
       })
@@ -73,6 +81,37 @@ export class FirebaseAdminPushSender implements PushSender {
 function knownName(name: string | undefined): string | undefined {
   const trimmed = name?.trim()
   return trimmed && trimmed !== "Your partner" ? trimmed : undefined
+}
+
+/** The anniversary reminder's words, the same on every platform. */
+export function anniversaryReminderAlert(data: AnniversaryReminderPushPayload): { title: string; body: string } {
+  const name = knownName(data.partnerDisplayName)
+  const years = Number(data.years)
+  const span = years === 1 ? "1 year" : `${years} years`
+  return {
+    title: "Happy anniversary",
+    body: `${span} ${name ? `with ${name}` : "together"} today. Share your lock screen in the anniversary frame.`,
+  }
+}
+
+/** Android's channel and status-bar icon for reminders, as the app defines them. */
+const ANDROID_REMINDER_CHANNEL_ID = "draw_reminders"
+const ANDROID_NOTIFICATION_ICON = "brand_iconmark_white"
+
+/**
+ * The notification Android shows by itself, for pushes the app doesn't draw. Android apps build
+ * every other notification from the data, and ignore types they don't know, so a new reminder
+ * reaches apps already installed this way. The system shows it only while the app is in the
+ * background, which is when a reminder is needed.
+ */
+export function androidNotification(message: MulberryPushMessage): AndroidNotification | undefined {
+  if (message.data.type !== "ANNIVERSARY_REMINDER") return undefined
+  return {
+    ...anniversaryReminderAlert(message.data),
+    channelId: ANDROID_REMINDER_CHANNEL_ID,
+    icon: ANDROID_NOTIFICATION_ICON,
+    tag: message.android.collapseKey,
+  }
 }
 
 /** Keep Android's data-only delivery intact. iPhones receive a quiet visible canvas alert because
@@ -115,6 +154,9 @@ export function applePushConfiguration(message: MulberryPushMessage, platform: A
       }
       break
     }
+    case "ANNIVERSARY_REMINDER":
+      alert = anniversaryReminderAlert(data)
+      break
     default:
       // Reactions and visibility changes are fetched by the app; an iPhone's reactions also show in
       // their Live Activity, which is pushed separately. An anniversary change only refreshes the
@@ -122,18 +164,25 @@ export function applePushConfiguration(message: MulberryPushMessage, platform: A
       // partner-doodle alert: an iPhone's wallpaper already follows the canvas update push.
       return background
   }
-  // Joining and ending a pairing show as banners; the rest arrive quietly in Notification Center.
-  const banner = data.type === "PAIRING_CONFIRMED" || data.type === "PAIRING_DISCONNECTED"
+  // Joining and ending a pairing and the anniversary show as banners; the rest arrive quietly in
+  // Notification Center.
+  const banner = data.type === "PAIRING_CONFIRMED" || data.type === "PAIRING_DISCONNECTED" || data.type === "ANNIVERSARY_REMINDER"
   return {
     headers: { ...headers, "apns-push-type": "alert", "apns-priority": "10" },
     payload: {
       aps: {
         alert,
-        threadId: data.type === "CANVAS_UPDATED" ? "mulberry-wallpaper" : "mulberry-account",
+        threadId: threadId(data.type),
         "interruption-level": banner ? "active" : "passive",
       },
     },
   }
+}
+
+function threadId(type: MulberryPushMessage["data"]["type"]): string {
+  if (type === "CANVAS_UPDATED") return "mulberry-wallpaper"
+  if (type === "ANNIVERSARY_REMINDER") return "mulberry-anniversary"
+  return "mulberry-account"
 }
 
 /** How long a reaction stays fresh in the Dynamic Island, as when the app shows it. */

@@ -41,6 +41,9 @@ export type ShareFrameLayout = {
   }
 }
 
+/** A frame shown on each couple's own date instead of between fixed dates. */
+export type ShareFrameOccasion = "anniversary"
+
 export type ShareFrameItem = {
   key: string
   version: number
@@ -48,6 +51,7 @@ export type ShareFrameItem = {
   sortOrder: number
   availableFrom: string | null
   availableUntil: string | null
+  occasion: ShareFrameOccasion | null
   frameUrl: string
   thumbnailUrl: string
   originalUrl: string

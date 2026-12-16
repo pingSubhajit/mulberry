@@ -369,6 +369,19 @@ export async function runMigrations(db: Pick<Database, "query">): Promise<void> 
       PRIMARY KEY (frame_key, frame_version)
     );
 
+    -- Set for a frame shown on a couple's own date (as 'anniversary') instead of fixed dates.
+    ALTER TABLE share_frames
+      ADD COLUMN IF NOT EXISTS occasion TEXT;
+
+    -- One anniversary reminder per account per anniversary, however many servers are running.
+    CREATE TABLE IF NOT EXISTS anniversary_reminders (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      anniversary_on DATE NOT NULL,
+      pair_session_id TEXT NOT NULL,
+      sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_id, anniversary_on)
+    );
+
     CREATE INDEX IF NOT EXISTS share_frames_public_catalog_idx
       ON share_frames(sort_order ASC, frame_key ASC, frame_version DESC)
       WHERE published_at IS NOT NULL;

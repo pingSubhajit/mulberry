@@ -69,6 +69,7 @@ describe("share frame catalog", () => {
   let assets: Map<string, Buffer>
   let failAudit: boolean
   let accessToken: string
+  let catalog: ShareFrameCatalogService
 
   beforeAll(async () => {
     frame = await syntheticFrame()
@@ -116,7 +117,8 @@ describe("share frame catalog", () => {
       return reply.code(500).send({ message: (error as Error).message })
     })
     registerCatalogAdminHooks(app, "secret")
-    registerShareFrameRoutes(app, new ShareFrameCatalogService(db, storage, "secret"), storage, (token) => requireSessionContext(db, token))
+    catalog = new ShareFrameCatalogService(db, storage, "secret")
+    registerShareFrameRoutes(app, catalog, storage, (token) => requireSessionContext(db, token))
     await app.ready()
   })
   afterEach(async () => { await app.close(); await db.end() })
@@ -419,5 +421,76 @@ describe("share frame catalog", () => {
     const [pngAlpha, webpAlpha] = await Promise.all([realFrame, webp].map((data) => sharp(data).extractChannel("alpha").raw().toBuffer()))
     expect(webpAlpha.equals(pngAlpha)).toBe(true)
     expect((await publicList()).json().items).toHaveLength(1)
+  })
+
+  describe("anniversary frames", () => {
+    const anniversaryLayout = { ...realLayout, key: "anniversary" }
+    const createAnniversary = (values: Record<string, string> = {}) =>
+      create({ frameKey: "anniversary", title: "Anniversary", sortOrder: "70", occasion: "anniversary", ...values }, anniversaryLayout)
+    const pairWith = async (anniversaryDate: string | null, timeZone: string | null = "Asia/Kolkata") => {
+      await db.query("INSERT INTO users (id, google_subject, email) VALUES ('user-2', 'google-2', 'two@example.com')")
+      await db.query("INSERT INTO pair_sessions (id, user_one_id, user_two_id) VALUES ('pair-1', 'user-1', 'user-2')")
+      await db.query("UPDATE users SET time_zone = $1 WHERE id = 'user-1'", [timeZone])
+      await db.query(
+        "INSERT INTO user_profiles (user_id, display_name, partner_display_name, anniversary_date) VALUES ('user-1', 'Mira', 'Aarav', $1::date)",
+        [anniversaryDate],
+      )
+    }
+    const keysFor = async (now: Date) =>
+      (await catalog.listPublished({ userId: "user-1", now })).items.map((item) => `${item.key}:${item.availableFrom}:${item.availableUntil}`)
+
+    it("takes an occasion instead of dates, and keeps it through edits and copies", async () => {
+      const created = await createAnniversary()
+      expect(created.statusCode, created.body).toBe(200)
+      expect(created.json()).toMatchObject({ key: "anniversary", occasion: "anniversary", availableFrom: null, availableUntil: null })
+
+      const unknown = await create({ frameKey: "other", title: "Other", occasion: "birthday" }, { ...realLayout, key: "other" })
+      expect(unknown.statusCode).toBe(400)
+      expect(unknown.json().message).toContain("occasion must be one of anniversary")
+      const both = await createAnniversary({ frameKey: "anniversary-two", availableFrom: "2027-01-01" })
+      expect(both.statusCode).toBe(400)
+      expect(both.json().message).toContain("Clear availableFrom and availableUntil")
+
+      const url = "/admin/share-frames/anniversary/1"
+      const dated = await json("PATCH", url, { availableFrom: "2027-01-01" })
+      expect(dated.statusCode).toBe(400)
+      expect(dated.json().message).toContain("Clear availableFrom and availableUntil")
+      expect((await json("PATCH", url, { occasion: "nope" })).statusCode).toBe(400)
+      expect((await json("PATCH", url, { published: true })).json()).toMatchObject({ occasion: "anniversary", published: true })
+      expect((await json("POST", `${url}/copy`, { newVersion: 2 })).json()).toMatchObject({ version: 2, occasion: "anniversary" })
+      const cleared = await json("PATCH", "/admin/share-frames/anniversary/2", { occasion: null, availableFrom: "2027-01-01" })
+      expect(cleared.json()).toMatchObject({ occasion: null, availableFrom: "2027-01-01" })
+    })
+
+    it("sends the anniversary frame only to paired people with a date, with their own window", async () => {
+      await create({ frameKey: "polaroid", title: "Polaroid", sortOrder: "10", published: "true" }, { ...realLayout, key: "polaroid" })
+      await createAnniversary({ published: "true" })
+      const now = new Date("2026-12-16T06:00:00Z")
+
+      // Not paired yet.
+      expect(await keysFor(now)).toEqual(["polaroid:null:null"])
+      await pairWith("2021-12-17")
+      expect(await keysFor(now)).toEqual(["polaroid:null:null", "anniversary:2026-12-16:2026-12-19"])
+      // The window carries on past the anniversary, then moves to next year's.
+      expect(await keysFor(new Date("2026-12-19T12:00:00Z"))).toContain("anniversary:2026-12-16:2026-12-19")
+      expect(await keysFor(new Date("2026-12-20T12:00:00Z"))).toContain("anniversary:2027-12-16:2027-12-19")
+      // The public items keep their documented shape.
+      const items = (await publicList()).json().items as Record<string, unknown>[]
+      expect(items.map((item) => item.key)).toEqual(["polaroid", "anniversary"])
+      expect(Object.keys(items[1]).sort()).toEqual(
+        ["availableFrom", "availableUntil", "frameUrl", "height", "key", "layout", "sortOrder", "thumbnailUrl", "title", "version", "width"])
+
+      await db.query("UPDATE user_profiles SET anniversary_date = NULL WHERE user_id = 'user-1'")
+      expect(await keysFor(now)).toEqual(["polaroid:null:null"])
+      expect((await catalog.listPublished()).items.map((item) => item.key)).toEqual(["polaroid"])
+    })
+
+    it("uses the person's own calendar date and starts from the first anniversary", async () => {
+      await createAnniversary({ published: "true" })
+      await pairWith("2026-03-01", "America/Los_Angeles")
+      // Still 28 February in Los Angeles: the first anniversary is next year's.
+      expect(await keysFor(new Date("2027-03-01T05:00:00Z"))).toEqual(["anniversary:2027-02-28:2027-03-03"])
+      expect(await keysFor(new Date("2026-06-01T00:00:00Z"))).toEqual(["anniversary:2027-02-28:2027-03-03"])
+    })
   })
 })

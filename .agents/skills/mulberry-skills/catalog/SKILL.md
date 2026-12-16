@@ -61,7 +61,18 @@ curl --fail-with-body -sS -X PATCH "$API/admin/share-frames/christmas/1" -H "x-a
 
 `layout.key` must equal `frameKey`. Publishing locks the image and layout forever; to change either, POST `/admin/share-frames/:key/:version/copy` with `{"newVersion":N}`, replace the draft's content with `PUT /admin/share-frames/:key/:version/content` (multipart `image` and/or `layout`), then publish it and hide the old version. Title, `sortOrder`, visibility and the window stay editable with PATCH; reset seasonal windows each year by PATCHing `availableFrom`/`availableUntil` (`YYYY-MM-DD`, or null for none). Titles are short: one or two words naming the frame, as `Polaroid` or `Spring Kittens`. History is `/admin/share-frames/history`.
 
-Seasonal windows: Christmas 15–26 December, Halloween 20 October–1 November, Diwali from about 10 days before to the day after (it moves every year). Valentine's has no window: it is always available.
+Seasonal windows: Christmas 15–26 December, New Year's 27 December–2 January, Halloween 20 October–1 November, Diwali from about 10 days before to the day after (it moves every year). Valentine's has no window: it is always available.
+
+The anniversary frame takes `occasion=anniversary` and no dates: the server gives each couple their own window, and sends each partner a reminder push on the day while it's published (see [share-frames.md](../../../../docs/share-frames.md#occasion-frames)). Never publish it as a plain frame with no window, or everyone sees it every day. It needs the backend with occasion support, so check `GET /admin/share-frames` items carry an `occasion` field before uploading it.
+
+### Later frames
+
+Frames made after v1 live in `temp/share-frames/v2/<key>/`, laid out like v1, with their own `src/` and `validation-report.txt`.
+
+| Key | Title | sortOrder | Window |
+| --- | --- | --- | --- |
+| `new-year` | New Year's | 65 | 27 Dec–2 Jan |
+| `anniversary` | Anniversary | 5 | `occasion=anniversary` |
 
 ### The v1 frame set
 

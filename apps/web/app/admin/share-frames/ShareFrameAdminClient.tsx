@@ -16,13 +16,14 @@ import {
   numberFieldClass,
   PropertyRow,
   PublishState,
+  Segmented,
   Spinner,
   StatusLine,
   Switch,
   TopBar
 } from "../ui"
 import { FramePreview, SAMPLE_CAPTION } from "./FramePreview"
-import type { ShareFrameItem, ShareFrameLayout } from "./types"
+import type { ShareFrameItem, ShareFrameLayout, ShareFrameOccasion } from "./types"
 
 type FrameRef = Pick<ShareFrameItem, "key" | "version" | "title">
 
@@ -31,6 +32,7 @@ type MetadataDraft = {
   sortOrder: string
   availableFrom: string
   availableUntil: string
+  occasion: ShareFrameOccasion | null
   published: boolean
 }
 
@@ -39,8 +41,20 @@ type MetadataChanges = Partial<{
   sortOrder: number
   availableFrom: string | null
   availableUntil: string | null
+  occasion: ShareFrameOccasion | null
   published: boolean
 }>
+
+/** When a frame shows: between fixed dates, or on each couple's anniversary. */
+type ShowsOn = "dates" | ShareFrameOccasion
+
+const SHOWS_ON_OPTIONS: readonly { value: ShowsOn; label: string }[] = [
+  { value: "dates", label: "Dates" },
+  { value: "anniversary", label: "Anniversary" }
+]
+
+const showsOn = (occasion: ShareFrameOccasion | null): ShowsOn => occasion ?? "dates"
+const occasionFor = (value: ShowsOn): ShareFrameOccasion | null => (value === "dates" ? null : value)
 
 /** A layout file the admin picked, read and parsed for the preview; the backend validates it fully. */
 type LayoutSelection = { fileName: string; text: string; layout: ShareFrameLayout | null; error: string | null }
@@ -55,6 +69,7 @@ const toDraft = (item: ShareFrameItem): MetadataDraft => ({
   sortOrder: String(item.sortOrder),
   availableFrom: item.availableFrom ?? "",
   availableUntil: item.availableUntil ?? "",
+  occasion: item.occasion,
   published: item.published
 })
 
@@ -64,6 +79,7 @@ function metadataChanges(draft: MetadataDraft, item: ShareFrameItem): MetadataCh
   if (draft.sortOrder.trim() !== String(item.sortOrder)) changes.sortOrder = Number(draft.sortOrder)
   if (draft.availableFrom !== (item.availableFrom ?? "")) changes.availableFrom = draft.availableFrom || null
   if (draft.availableUntil !== (item.availableUntil ?? "")) changes.availableUntil = draft.availableUntil || null
+  if (draft.occasion !== item.occasion) changes.occasion = draft.occasion
   if (draft.published !== item.published) changes.published = draft.published
   return changes
 }
@@ -71,7 +87,8 @@ function metadataChanges(draft: MetadataDraft, item: ShareFrameItem): MetadataCh
 const DATE_FORMAT = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
 const formatDate = (day: string) => DATE_FORMAT.format(new Date(`${day}T00:00:00Z`))
 
-function windowLabel(from: string | null, until: string | null): string {
+function windowLabel(from: string | null, until: string | null, occasion: ShareFrameOccasion | null): string {
+  if (occasion === "anniversary") return "Each couple's anniversary"
   if (from && until) return `${formatDate(from)} – ${formatDate(until)}`
   if (from) return `From ${formatDate(from)}`
   if (until) return `Until ${formatDate(until)}`
@@ -143,6 +160,7 @@ export default function ShareFrameAdminClient() {
   const [newImage, setNewImage] = useState<File | null>(null)
   const [newLayout, setNewLayout] = useState<LayoutSelection | null>(null)
   const [newKey, setNewKey] = useState("")
+  const [newShowsOn, setNewShowsOn] = useState<ShowsOn>("dates")
   const [newShowSafeZones, setNewShowSafeZones] = useState(false)
   const [newCaption, setNewCaption] = useState(SAMPLE_CAPTION)
   const newImageUrl = useObjectUrl(newImage)
@@ -321,8 +339,12 @@ export default function ShareFrameAdminClient() {
     body.set("frameVersion", String(values.get("frameVersion") ?? "1"))
     body.set("title", String(values.get("title") ?? "").trim())
     body.set("sortOrder", String(values.get("sortOrder") ?? "0"))
-    if (from) body.set("availableFrom", from)
-    if (until) body.set("availableUntil", until)
+    const occasion = occasionFor(newShowsOn)
+    if (occasion) body.set("occasion", occasion)
+    else {
+      if (from) body.set("availableFrom", from)
+      if (until) body.set("availableUntil", until)
+    }
     body.set("published", "false")
     body.set("layout", newLayout.text)
     body.set("image", newImage, newImage.name)
@@ -338,6 +360,7 @@ export default function ShareFrameAdminClient() {
         setNewImage(null)
         setNewLayout(null)
         setNewKey("")
+        setNewShowsOn("dates")
         if (newImageInputRef.current) newImageInputRef.current.value = ""
         if (newLayoutInputRef.current) newLayoutInputRef.current.value = ""
         setStatus(`Draft ${created.key} v${created.version} created`)
@@ -448,7 +471,7 @@ export default function ShareFrameAdminClient() {
                       <span className="truncate font-mono text-xs tabular-nums text-admin-muted">
                         {item.key} · v{item.version} · {item.sortOrder}
                       </span>
-                      <span className="truncate text-xs text-admin-fg-2">{windowLabel(item.availableFrom, item.availableUntil)}</span>
+                      <span className="truncate text-xs text-admin-fg-2">{windowLabel(item.availableFrom, item.availableUntil, item.occasion)}</span>
                       <PublishState published={item.published} />
                     </span>
                   </button>
@@ -531,14 +554,20 @@ export default function ShareFrameAdminClient() {
                   <input name="sortOrder" type="number" required defaultValue={0} className={numberFieldClass} />
                 </Field>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Available from">
-                  <input name="availableFrom" type="date" className={cn(fieldClass, "font-mono")} />
-                </Field>
-                <Field label="Until">
-                  <input name="availableUntil" type="date" className={cn(fieldClass, "font-mono")} />
-                </Field>
+              <div className="flex flex-col gap-2">
+                <span className="text-[13px] leading-4 text-admin-fg-2">Shows on</span>
+                <Segmented value={newShowsOn} options={SHOWS_ON_OPTIONS} onChange={setNewShowsOn} />
               </div>
+              {newShowsOn === "dates" ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Available from">
+                    <input name="availableFrom" type="date" className={cn(fieldClass, "font-mono")} />
+                  </Field>
+                  <Field label="Until">
+                    <input name="availableUntil" type="date" className={cn(fieldClass, "font-mono")} />
+                  </Field>
+                </div>
+              ) : null}
 
               <AdminButton type="submit" disabled={isUploading} className="h-9 w-full">
                 {isUploading ? <Spinner /> : "Create draft"}
@@ -619,24 +648,39 @@ export default function ShareFrameAdminClient() {
                       className={cn(numberFieldClass, "w-28")}
                     />
                   </PropertyRow>
-                  <PropertyRow label="Available from" htmlFor="share-frame-from">
-                    <input
-                      id="share-frame-from"
-                      type="date"
-                      value={draft.availableFrom}
-                      onChange={(event) => setDraft({ ...draft, availableFrom: event.target.value })}
-                      className={cn(fieldClass, "font-mono")}
+                  <PropertyRow label="Shows on">
+                    <Segmented
+                      value={showsOn(draft.occasion)}
+                      options={SHOWS_ON_OPTIONS}
+                      onChange={(value) => {
+                        const occasion = occasionFor(value)
+                        // An anniversary frame takes each couple's own dates, so it keeps none of its own.
+                        setDraft(occasion ? { ...draft, occasion, availableFrom: "", availableUntil: "" } : { ...draft, occasion })
+                      }}
                     />
                   </PropertyRow>
-                  <PropertyRow label="Until" htmlFor="share-frame-until">
-                    <input
-                      id="share-frame-until"
-                      type="date"
-                      value={draft.availableUntil}
-                      onChange={(event) => setDraft({ ...draft, availableUntil: event.target.value })}
-                      className={cn(fieldClass, "font-mono")}
-                    />
-                  </PropertyRow>
+                  {draft.occasion ? null : (
+                    <>
+                    <PropertyRow label="Available from" htmlFor="share-frame-from">
+                      <input
+                        id="share-frame-from"
+                        type="date"
+                        value={draft.availableFrom}
+                        onChange={(event) => setDraft({ ...draft, availableFrom: event.target.value })}
+                        className={cn(fieldClass, "font-mono")}
+                      />
+                    </PropertyRow>
+                    <PropertyRow label="Until" htmlFor="share-frame-until">
+                      <input
+                        id="share-frame-until"
+                        type="date"
+                        value={draft.availableUntil}
+                        onChange={(event) => setDraft({ ...draft, availableUntil: event.target.value })}
+                        className={cn(fieldClass, "font-mono")}
+                      />
+                    </PropertyRow>
+                    </>
+                  )}
                   <PropertyRow label="Published" htmlFor="share-frame-published">
                     <Switch
                       id="share-frame-published"

@@ -5,7 +5,14 @@ import { requireAdminPassword } from "../../infra/http/adminAuth.js"
 import { catalogHistory, catalogMutation, restoreCatalogChange } from "../catalog/history.js"
 import { checkAlphaInsideQuad, decodeShareFrameImage, renderShareFrameVariants } from "./image.js"
 import { isValidFrameKey, validateShareFrameLayout, type ShareFrameLayout } from "./layout.js"
-import { normalizeShareFrameRow, type ShareFrameRow } from "./rows.js"
+import {
+  currentOrNextAnniversary,
+  isShareFrameOccasion,
+  localCalendarDate,
+  ShareFrameOccasions,
+  type ShareFrameOccasion,
+} from "./occasions.js"
+import { calendarDate, normalizeShareFrameRow, type ShareFrameRow } from "./rows.js"
 import type { ShareFrameStorage } from "./storage.js"
 
 /** One published frame as apps receive it from `GET /share-frames`. */
@@ -26,6 +33,8 @@ export interface ShareFrameCatalogItem {
 
 /** Every version, drafts included, as the admin sees it. */
 export interface ShareFrameAdminItem extends ShareFrameCatalogItem {
+  /** Shown on each couple's own date instead of between `availableFrom` and `availableUntil`. */
+  occasion: ShareFrameOccasion | null
   message?: string
   originalUrl: string
   published: boolean
@@ -49,6 +58,7 @@ export interface CreateShareFrameInput {
   sortOrder?: number
   availableFrom?: string | null
   availableUntil?: string | null
+  occasion?: string | null
   published?: boolean
   /** The layout JSON, as sent. */
   layout?: string
@@ -63,7 +73,14 @@ export interface UpdateShareFrameInput {
   sortOrder?: number
   availableFrom?: string | null
   availableUntil?: string | null
+  occasion?: string | null
   published?: boolean
+}
+
+/** Who is asking for the catalog, so frames tied to a couple's own date can get that couple's window. */
+export interface ShareFrameViewer {
+  userId: string
+  now?: Date
 }
 
 export interface ReplaceShareFrameContentInput {
@@ -106,6 +123,28 @@ function requireWindow(from: string | null, until: string | null): void {
   if (from && until && from > until) throw invalid(`availableFrom ${from} must not be after availableUntil ${until}`)
 }
 
+/** A known occasion, or null. Undefined means "not supplied"; an empty string clears it. */
+export function parseOccasion(value: string | null | undefined): ShareFrameOccasion | null | undefined {
+  if (value === undefined || value === null) return value
+  const occasion = value.trim()
+  if (occasion === "") return null
+  if (isShareFrameOccasion(occasion)) return occasion
+  throw invalid(`occasion must be one of ${ShareFrameOccasions.join(", ")}, or null`)
+}
+
+/** An occasion frame takes each couple's own dates, so it can't also have fixed ones. */
+function requireDatesOrOccasion(occasion: ShareFrameOccasion | null, from: string | null, until: string | null): void {
+  if (occasion && (from || until)) {
+    throw invalid(`An ${occasion} frame shows on each couple's own date. Clear availableFrom and availableUntil.`)
+  }
+}
+
+interface AnniversaryViewerRow {
+  anniversary_date: string | Date | null
+  time_zone: string | null
+  pair_session_id: string | null
+}
+
 function requireTitle(raw: string | undefined): string {
   const title = (raw ?? "").trim()
   if (!title) throw invalid("title is required")
@@ -126,14 +165,49 @@ export class ShareFrameCatalogService {
     private readonly inMutation = false,
   ) {}
 
-  /** Every published frame, in or out of its window: apps filter by their own local date. */
-  async listPublished(): Promise<{ items: ShareFrameCatalogItem[] }> {
+  /**
+   * Every published frame, in or out of its window: apps filter by their own local date. An
+   * anniversary frame goes only to someone paired with an anniversary on their profile, carrying
+   * the window of their current or next anniversary, so apps treat it like any seasonal frame.
+   */
+  async listPublished(viewer?: ShareFrameViewer): Promise<{ items: ShareFrameCatalogItem[] }> {
     const rows = await this.db.query<ShareFrameRow>(`
       SELECT * FROM share_frames
       WHERE published_at IS NOT NULL
       ORDER BY sort_order ASC, frame_key ASC, frame_version DESC
     `)
-    return { items: rows.rows.map((row) => this.toCatalogItem(normalizeShareFrameRow(row))) }
+    const frames = rows.rows.map(normalizeShareFrameRow)
+    const anniversary = frames.some((frame) => frame.occasion === "anniversary") && viewer
+      ? await this.anniversaryWindow(viewer)
+      : null
+    const items: ShareFrameCatalogItem[] = []
+    for (const frame of frames) {
+      if (frame.occasion === "anniversary") {
+        if (!anniversary) continue
+        items.push({ ...this.toCatalogItem(frame), ...anniversary })
+      } else {
+        items.push(this.toCatalogItem(frame))
+      }
+    }
+    return { items }
+  }
+
+  /** The viewer's current or next anniversary window, or null when they aren't paired or have no date. */
+  private async anniversaryWindow(viewer: ShareFrameViewer): Promise<Pick<ShareFrameCatalogItem, "availableFrom" | "availableUntil"> | null> {
+    const rows = await this.db.query<AnniversaryViewerRow>(`
+      SELECT p.anniversary_date, u.time_zone, s.id AS pair_session_id
+      FROM users u
+      LEFT JOIN user_profiles p ON p.user_id = u.id
+      LEFT JOIN pair_sessions s ON s.user_one_id = u.id OR s.user_two_id = u.id
+      WHERE u.id = $1
+      LIMIT 1
+    `, [viewer.userId])
+    const row = rows.rows[0]
+    const startDate = calendarDate(row?.anniversary_date ?? null)
+    if (!row?.pair_session_id || !startDate) return null
+    const today = localCalendarDate(viewer.now ?? new Date(), row.time_zone)
+    const occurrence = currentOrNextAnniversary(startDate, today)
+    return { availableFrom: occurrence.availableFrom, availableUntil: occurrence.availableUntil }
   }
 
   async listForAdmin(adminPassword?: string): Promise<{ items: ShareFrameAdminItem[] }> {
@@ -163,6 +237,8 @@ export class ShareFrameCatalogService {
     const availableFrom = parseCalendarDate(input.availableFrom, "availableFrom") ?? null
     const availableUntil = parseCalendarDate(input.availableUntil, "availableUntil") ?? null
     requireWindow(availableFrom, availableUntil)
+    const occasion = parseOccasion(input.occasion) ?? null
+    requireDatesOrOccasion(occasion, availableFrom, availableUntil)
     if (input.layout === undefined) throw invalid("layout is required: send the layout JSON as a form field")
     if (!input.image) throw invalid("image is required: send the frame PNG as the image file")
 
@@ -182,13 +258,13 @@ export class ShareFrameCatalogService {
       INSERT INTO share_frames (
         frame_key, frame_version, title, sort_order, available_from, available_until,
         original_path, full_path, thumbnail_path, width, height, layout,
-        published_at, content_locked, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10, $11, $12::jsonb, $13::timestamptz, $14, NOW(), NOW())
+        published_at, content_locked, occasion, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10, $11, $12::jsonb, $13::timestamptz, $14, $15, NOW(), NOW())
       RETURNING *
     `, [
       input.frameKey, input.frameVersion, title, input.sortOrder ?? 0, availableFrom, availableUntil,
       paths.original, paths.full, paths.thumbnail, decoded.width, decoded.height, JSON.stringify(layout),
-      published ? new Date().toISOString() : null, published,
+      published ? new Date().toISOString() : null, published, occasion,
     ])
     return this.toAdminItem(normalizeShareFrameRow(rows.rows[0]))
   }
@@ -207,6 +283,9 @@ export class ShareFrameCatalogService {
     const availableFrom = from === undefined ? current.available_from : from
     const availableUntil = until === undefined ? current.available_until : until
     requireWindow(availableFrom, availableUntil)
+    const parsedOccasion = parseOccasion(input.occasion)
+    const occasion = parsedOccasion === undefined ? current.occasion : parsedOccasion
+    requireDatesOrOccasion(occasion, availableFrom, availableUntil)
     if (input.sortOrder !== undefined && !Number.isSafeInteger(input.sortOrder)) throw invalid("sortOrder must be an integer")
 
     const rows = await this.db.query<ShareFrameRow>(`
@@ -215,6 +294,7 @@ export class ShareFrameCatalogService {
         sort_order = $4,
         available_from = $5::date,
         available_until = $6::date,
+        occasion = $8,
         content_locked = content_locked OR COALESCE($7::boolean, FALSE),
         published_at = CASE
           WHEN $7::boolean IS NULL THEN published_at
@@ -226,7 +306,7 @@ export class ShareFrameCatalogService {
       RETURNING *
     `, [
       input.frameKey, input.frameVersion, title, input.sortOrder ?? current.sort_order,
-      availableFrom, availableUntil, input.published ?? null,
+      availableFrom, availableUntil, input.published ?? null, occasion,
     ])
     return this.toAdminItem(normalizeShareFrameRow(rows.rows[0]))
   }
@@ -288,10 +368,10 @@ export class ShareFrameCatalogService {
     await this.db.query(`
       INSERT INTO share_frames (
         frame_key, frame_version, title, sort_order, available_from, available_until,
-        original_path, full_path, thumbnail_path, width, height, layout, published_at, content_locked
+        original_path, full_path, thumbnail_path, width, height, layout, published_at, content_locked, occasion
       )
       SELECT frame_key, $3::integer, title, sort_order, available_from, available_until,
-        original_path, full_path, thumbnail_path, width, height, layout, NULL::timestamptz, FALSE
+        original_path, full_path, thumbnail_path, width, height, layout, NULL::timestamptz, FALSE, occasion
       FROM share_frames WHERE frame_key = $1 AND frame_version = $2
     `, [input.frameKey, input.frameVersion, newVersion])
     return this.toAdminItem(await this.requireRow(input.frameKey, newVersion))
@@ -385,6 +465,7 @@ export class ShareFrameCatalogService {
   private toAdminItem(row: ShareFrameRow): ShareFrameAdminItem {
     return {
       ...this.toCatalogItem(row),
+      occasion: row.occasion,
       originalUrl: this.requireStorage().publicUrl(row.original_path),
       published: row.published_at !== null,
       contentLocked: row.content_locked || row.published_at !== null,
